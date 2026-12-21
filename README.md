@@ -7,11 +7,22 @@ over HTTP. No installation or build step is needed.
 
 ## Use in React
 
-Copy this repo's `src/` and `assets/` into your React project's
-`public/pocket-tts/` directory. Keep those directories side by side so the
-browser can resolve the worker, model, and voices. Import the module in the
-browser, for example inside a button's `onClick` handler. Avoid importing it
-during server rendering.
+Install from GitHub:
+
+```json
+{
+  "dependencies": {
+    "pocket-18m-refl-engine": "github:D3vShoaib/pocket-18m-refl-wasm#v0.4.0"
+  }
+}
+```
+
+After `npm install`, copy `src/` and `assets/` from
+`node_modules/pocket-18m-refl-engine/` into your app's `public/pocket-tts/`
+directory (or serve them directly from the installed package with your backend).
+Keep those directories side by side so the browser can resolve the worker,
+model, and voices. Import the module in the browser, for example inside a
+button's `onClick` handler. Avoid importing it during server rendering.
 
 ```js
 const runtime = "/pocket-tts/src/index.js";
@@ -120,18 +131,39 @@ readable by upstream. Other checkpoints' states are not interchangeable.
 ## Stream audio and timings
 
 ```js
+const runtime = "/pocket-tts/src/index.js";
+const { TTSModel } = await import(/* webpackIgnore: true */ /* @vite-ignore */ runtime);
 const model = await TTSModel.loadModel();
-try {
-  const state = await model.getStateForAudioPrompt("marius");
-  for await (const event of model.generateAudioStream(state, "A cat lives nine lives.")) {
-    if (event.type === "audio") {
-      // Queue event.pcm in your player.
-    } else if (event.type === "wordEnd") {
-      console.log(event.text, event.start, event.end);
+
+// Call this from a click; reuse the model across takes.
+async function streamSpeech(text, onWord) {
+  const context = new AudioContext();
+  let playbackEnded;
+  try {
+    await context.resume();
+    const state = await model.getStateForAudioPrompt("marius");
+    let next = 0;
+    for await (const event of model.generateAudioStream(state, text)) {
+      if (event.type === "audio") {
+        const buffer = context.createBuffer(1, event.pcm.length, model.sampleRate);
+        buffer.copyToChannel(event.pcm, 0);
+        const source = context.createBufferSource();
+        source.buffer = buffer;
+        source.connect(context.destination);
+        const start = next > context.currentTime ? next : context.currentTime + 0.025;
+        playbackEnded = new Promise((resolve) => { source.onended = resolve; });
+        source.start(start);
+        next = start + buffer.duration;
+      } else if (event.type === "wordEnd") {
+        onWord(event); // { type, text, index, start, end } in audio seconds
+      } else if (event.type === "done") {
+        console.log(event.words); // Final intervals
+      }
     }
+    await playbackEnded;
+  } finally {
+    await context.close();
   }
-} finally {
-  await model.close();
 }
 ```
 
